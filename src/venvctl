@@ -1,0 +1,712 @@
+#!/usr/bin/env bash
+
+# =============================================================================
+# venvctl - Python Virtual Environment Manager
+# =============================================================================
+
+set -euo pipefail
+
+VENVCTL_VERSION="0.0.0"
+
+# =============================================================================
+# Configuration
+# =============================================================================
+
+VENV_NAME="${VENV_NAME:-.venv}"
+PYTHON_BIN="${VENV_PYTHON:-python3}"
+BACKEND="${VENV_BACKEND:-venv}"
+SEARCH_ROOT="${VENV_ROOT:-.}"
+
+TARGET="."
+FORCE=false
+
+# =============================================================================
+# Colours
+# =============================================================================
+
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    RED=$'\033[31m'
+    GREEN=$'\033[32m'
+    YELLOW=$'\033[33m'
+    BLUE=$'\033[34m'
+    BOLD=$'\033[1m'
+    RESET=$'\033[0m'
+else
+    RED=""
+    GREEN=""
+    YELLOW=""
+    BLUE=""
+    BOLD=""
+    RESET=""
+fi
+
+# =============================================================================
+# Output Helpers
+# =============================================================================
+
+info() {
+    printf '%s[INFO]%s %s\n' "$BLUE" "$RESET" "$*"
+}
+
+success() {
+    printf '%s[ OK ]%s %s\n' "$GREEN" "$RESET" "$*"
+}
+
+warning() {
+    printf '%s[WARN]%s %s\n' "$YELLOW" "$RESET" "$*" >&2
+}
+
+error() {
+    printf '%s[FAIL]%s %s\n' "$RED" "$RESET" "$*" >&2
+}
+
+die() {
+    error "$*"
+    exit 1
+}
+
+heading() {
+    printf '\n%s%s%s\n\n' "$BOLD" "$*" "$RESET"
+}
+
+field() {
+    printf '  %-20s %s\n' "$1" "$2"
+}
+
+# =============================================================================
+# Help
+# =============================================================================
+
+usage() {
+    cat <<EOF
+venvctl ${VENVCTL_VERSION}
+
+Usage:
+    venvctl <command> [options]
+
+Environment commands:
+    create       Create a virtual environment
+    activate     Print the activation command
+    inspect      Display environment information
+    packages     List installed packages
+    outdated     List outdated packages
+    upgrade      Upgrade packaging tools
+    freeze       Export installed dependencies
+    delete       Delete a virtual environment
+    rebuild      Recreate a virtual environment
+    doctor       Check environment health
+
+Collection commands:
+    list         Discover virtual environments
+    stats        Display collection statistics
+
+General commands:
+    help         Display this help
+    version      Display version information
+
+Options:
+    -d, --directory PATH    Target project directory
+    -r, --root PATH         Recursive search directory
+    -n, --name NAME         Environment directory name
+    -p, --python PYTHON     Python interpreter
+    -b, --backend BACKEND   venv or uv
+    -f, --force             Skip confirmation prompts
+    -h, --help              Display help
+
+Environment variables:
+    VENV_NAME               Default: .venv
+    VENV_PYTHON             Default: python3
+    VENV_BACKEND            Default: venv
+    VENV_ROOT               Default: current directory
+
+Examples:
+    venvctl create
+    venvctl create --python python3.12
+    venvctl create --backend uv
+    venvctl inspect --directory ~/repos/my-project
+    venvctl list --root ~/repos
+    venvctl stats --root ~/repos
+    venvctl freeze > requirements.txt
+    venvctl delete --force
+    eval "\$(venvctl activate)"
+EOF
+}
+
+# =============================================================================
+# Environment Helpers
+# =============================================================================
+
+environment_exists() {
+    [[ -f "$VENV_PATH/pyvenv.cfg" ]]
+}
+
+require_environment() {
+    environment_exists ||
+        die "No virtual environment found: $VENV_PATH"
+}
+
+require_python() {
+    require_environment
+
+    [[ -x "$VENV_PATH/bin/python" ]] ||
+        die "Environment Python interpreter is missing or broken."
+}
+
+require_command() {
+    command -v "$1" >/dev/null 2>&1 ||
+        die "Required command not found: $1"
+}
+
+confirm() {
+    local answer
+
+    if [[ "$FORCE" == true ]]; then
+        return 0
+    fi
+
+    printf '%s [y/N]: ' "$1" >&2
+    read -r answer || return 1
+
+    case "$answer" in
+        y|Y|yes|YES) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+human_size() {
+    awk -v kb="$1" 'BEGIN {
+        if (kb >= 1048576)
+            printf "%.2f GiB", kb / 1048576
+        else if (kb >= 1024)
+            printf "%.2f MiB", kb / 1024
+        else
+            printf "%d KiB", kb
+    }'
+}
+
+disk_size() {
+    du -sk "$1" | awk '{print $1}'
+}
+
+find_environments() {
+    find "$SEARCH_ROOT" \
+        -type d -name .git -prune -o \
+        -type d -name "$VENV_NAME" -prune -print0
+}
+
+validate_backend() {
+    case "$BACKEND" in
+        venv)
+            require_command "$PYTHON_BIN"
+            ;;
+        uv)
+            require_command uv
+            ;;
+        *)
+            die "Unsupported backend: $BACKEND"
+            ;;
+    esac
+}
+
+pip_command() {
+    require_python
+
+    if "$VENV_PATH/bin/python" -m pip --version \
+        >/dev/null 2>&1; then
+
+        "$VENV_PATH/bin/python" -m pip "$@"
+
+    elif command -v uv >/dev/null 2>&1; then
+
+        uv pip "$@" --python "$VENV_PATH/bin/python"
+
+    else
+        die "Neither environment pip nor uv is available."
+    fi
+}
+
+# =============================================================================
+# Create
+# =============================================================================
+
+cmd_create() {
+    if [[ -e "$VENV_PATH" || -L "$VENV_PATH" ]]; then
+        die "Path already exists: $VENV_PATH"
+    fi
+
+    validate_backend
+
+    info "Creating virtual environment"
+
+    field "Location:" "$VENV_PATH"
+    field "Python:" "$PYTHON_BIN"
+    field "Backend:" "$BACKEND"
+
+    case "$BACKEND" in
+        venv)
+            "$PYTHON_BIN" -m venv "$VENV_PATH"
+            ;;
+        uv)
+            uv venv --python "$PYTHON_BIN" "$VENV_PATH"
+            ;;
+    esac
+
+    success "Virtual environment created."
+}
+
+# =============================================================================
+# Activate
+# =============================================================================
+
+cmd_activate() {
+    require_environment
+
+    [[ -f "$VENV_PATH/bin/activate" ]] ||
+        die "Activation script is missing."
+
+    printf 'source %q\n' "$VENV_PATH/bin/activate"
+}
+
+# =============================================================================
+# Inspect
+# =============================================================================
+
+cmd_inspect() {
+    require_environment
+
+    local size
+    local python_version
+    local package_count
+    local active="No"
+
+    size=$(disk_size "$VENV_PATH")
+
+    if [[ "${VIRTUAL_ENV:-}" == "$VENV_PATH" ]]; then
+        active="Yes"
+    fi
+
+    python_version=$(
+        "$VENV_PATH/bin/python" --version 2>&1
+    ) || python_version="Unavailable"
+
+    package_count=$(
+        "$VENV_PATH/bin/python" -c \
+            'from importlib.metadata import distributions; print(sum(1 for _ in distributions()))' \
+            2>/dev/null
+    ) || package_count="Unknown"
+
+    heading "Virtual Environment Information"
+
+    field "Project:" "$(basename "$TARGET")"
+    field "Location:" "$VENV_PATH"
+    field "Python:" "$python_version"
+    field "Interpreter:" "$VENV_PATH/bin/python"
+    field "Disk usage:" "$(human_size "$size")"
+    field "Packages:" "$package_count"
+    field "Active:" "$active"
+
+    heading "Environment Configuration"
+
+    sed 's/^/  /' "$VENV_PATH/pyvenv.cfg"
+}
+
+# =============================================================================
+# List
+# =============================================================================
+
+cmd_list() {
+    local env
+    local size
+    local version
+    local count=0
+
+    heading "Virtual Environments"
+
+    printf '%-12s %-16s %s\n' \
+        "SIZE" "PYTHON" "LOCATION"
+
+    printf '%s\n' \
+        "------------------------------------------------------------"
+
+    while IFS= read -r -d '' env; do
+        [[ -f "$env/pyvenv.cfg" ]] || continue
+
+        size=$(disk_size "$env")
+
+        version=$(
+            "$env/bin/python" --version 2>/dev/null
+        ) || version="Broken"
+
+        printf '%-12s %-16s %s\n' \
+            "$(human_size "$size")" \
+            "$version" \
+            "$env"
+
+        count=$((count + 1))
+
+    done < <(find_environments)
+
+    printf '\n'
+
+    info "Found $count virtual environment(s)."
+}
+
+# =============================================================================
+# Statistics
+# =============================================================================
+
+cmd_stats() {
+    local env
+    local size
+    local count=0
+    local total=0
+    local largest=0
+    local smallest=0
+    local largest_path=""
+    local smallest_path=""
+    local broken=0
+
+    while IFS= read -r -d '' env; do
+        [[ -f "$env/pyvenv.cfg" ]] || continue
+
+        size=$(disk_size "$env")
+
+        count=$((count + 1))
+        total=$((total + size))
+
+        if [[ "$size" -gt "$largest" || "$count" -eq 1 ]]; then
+            largest="$size"
+            largest_path="$env"
+        fi
+
+        if [[ "$size" -lt "$smallest" || "$count" -eq 1 ]]; then
+            smallest="$size"
+            smallest_path="$env"
+        fi
+
+        if ! "$env/bin/python" --version >/dev/null 2>&1; then
+            broken=$((broken + 1))
+        fi
+
+    done < <(find_environments)
+
+    heading "Virtual Environment Statistics"
+
+    field "Search root:" "$SEARCH_ROOT"
+    field "Environments:" "$count"
+    field "Broken:" "$broken"
+    field "Total disk usage:" "$(human_size "$total")"
+
+    if [[ "$count" -gt 0 ]]; then
+        field "Average size:" "$(human_size "$((total / count))")"
+        field "Largest size:" "$(human_size "$largest")"
+        field "Largest path:" "$largest_path"
+        field "Smallest size:" "$(human_size "$smallest")"
+        field "Smallest path:" "$smallest_path"
+    fi
+}
+
+# =============================================================================
+# Packages
+# =============================================================================
+
+cmd_packages() {
+    heading "Installed Packages"
+
+    pip_command list
+}
+
+cmd_outdated() {
+    heading "Outdated Packages"
+
+    pip_command list --outdated
+}
+
+cmd_upgrade() {
+    require_python
+
+    info "Upgrading packaging tools"
+
+    pip_command install --upgrade pip setuptools wheel
+
+    success "Packaging tools upgraded."
+}
+
+cmd_freeze() {
+    pip_command freeze
+}
+
+# =============================================================================
+# Delete
+# =============================================================================
+
+cmd_delete() {
+    require_environment
+
+    [[ ! -L "$VENV_PATH" ]] ||
+        die "Refusing to delete a symbolic link."
+
+    if [[ -n "${VIRTUAL_ENV:-}" ]]; then
+        local active_path
+
+        active_path=$(
+            cd "$VIRTUAL_ENV" 2>/dev/null && pwd -P
+        ) || active_path="$VIRTUAL_ENV"
+
+        [[ "$active_path" != "$VENV_PATH" ]] ||
+            die "Deactivate the environment before deleting it."
+    fi
+
+    warning "This will remove: $VENV_PATH"
+
+    if ! confirm "Delete virtual environment?"; then
+        info "Operation cancelled."
+        return 1
+    fi
+
+    rm -rf -- "$VENV_PATH"
+
+    success "Virtual environment deleted."
+}
+
+# =============================================================================
+# Rebuild
+# =============================================================================
+
+cmd_rebuild() {
+    require_environment
+    validate_backend
+
+    warning "Installed packages will not be preserved."
+
+    cmd_delete || return 1
+    cmd_create
+
+    success "Virtual environment rebuilt."
+}
+
+# =============================================================================
+# Doctor
+# =============================================================================
+
+cmd_doctor() {
+    local failures=0
+
+    heading "Virtual Environment Health Check"
+
+    if environment_exists; then
+        success "Environment configuration exists."
+    else
+        error "Environment configuration is missing."
+        return 1
+    fi
+
+    if [[ -x "$VENV_PATH/bin/python" ]] &&
+        "$VENV_PATH/bin/python" --version >/dev/null 2>&1; then
+
+        success "Python interpreter is working."
+
+    else
+        error "Python interpreter is missing or broken."
+        return 1
+    fi
+
+    if "$VENV_PATH/bin/python" -c \
+        'import sys; sys.exit(sys.prefix == sys.base_prefix)'; then
+
+        success "Python environment isolation is working."
+
+    else
+        error "Python is not running in a virtual environment."
+        failures=$((failures + 1))
+    fi
+
+    if [[ -f "$VENV_PATH/bin/activate" ]]; then
+        success "Activation script exists."
+    else
+        error "Activation script is missing."
+        failures=$((failures + 1))
+    fi
+
+    if "$VENV_PATH/bin/python" -m pip --version \
+        >/dev/null 2>&1; then
+
+        success "pip is available."
+
+    elif command -v uv >/dev/null 2>&1; then
+
+        success "uv is available for package management."
+
+    else
+        warning "Neither pip nor uv is available."
+        failures=$((failures + 1))
+    fi
+
+    if pip_command check; then
+        success "No broken package dependencies."
+    else
+        error "Package dependency check failed."
+        failures=$((failures + 1))
+    fi
+
+    printf '\n'
+
+    if [[ "$failures" -eq 0 ]]; then
+        success "Environment is healthy."
+    else
+        error "$failures issue(s) detected."
+        return 1
+    fi
+}
+
+# =============================================================================
+# Argument Processing
+# =============================================================================
+
+COMMAND="${1:-help}"
+
+if [[ $# -gt 0 ]]; then
+    shift
+fi
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -d|--directory)
+            [[ $# -ge 2 ]] || die "Missing directory."
+            TARGET="$2"
+            shift 2
+            ;;
+
+        -r|--root)
+            [[ $# -ge 2 ]] || die "Missing search root."
+            SEARCH_ROOT="$2"
+            shift 2
+            ;;
+
+        -n|--name)
+            [[ $# -ge 2 ]] || die "Missing environment name."
+            VENV_NAME="$2"
+            shift 2
+            ;;
+
+        -p|--python)
+            [[ $# -ge 2 ]] || die "Missing Python interpreter."
+            PYTHON_BIN="$2"
+            shift 2
+            ;;
+
+        -b|--backend)
+            [[ $# -ge 2 ]] || die "Missing backend."
+            BACKEND="$2"
+            shift 2
+            ;;
+
+        -f|--force)
+            FORCE=true
+            shift
+            ;;
+
+        -h|--help)
+            usage
+            exit 0
+            ;;
+
+        *)
+            die "Unknown option: $1"
+            ;;
+    esac
+done
+
+# =============================================================================
+# Validation
+# =============================================================================
+
+case "$COMMAND" in
+    help|-h|--help)
+        usage
+        exit 0
+        ;;
+
+    version|-v|--version)
+        printf 'venvctl %s\n' "$VENVCTL_VERSION"
+        exit 0
+        ;;
+esac
+
+case "$VENV_NAME" in
+    ""|.|..|*/*|*\**|*\?*|*\[*)
+        die "Invalid environment directory name."
+        ;;
+esac
+
+[[ -d "$TARGET" ]] ||
+    die "Project directory does not exist: $TARGET"
+
+TARGET=$(cd "$TARGET" && pwd -P)
+VENV_PATH="$TARGET/$VENV_NAME"
+
+# =============================================================================
+# Command Dispatch
+# =============================================================================
+
+case "$COMMAND" in
+    create)
+        cmd_create
+        ;;
+
+    activate)
+        cmd_activate
+        ;;
+
+    inspect)
+        cmd_inspect
+        ;;
+
+    packages)
+        cmd_packages
+        ;;
+
+    outdated)
+        cmd_outdated
+        ;;
+
+    upgrade)
+        cmd_upgrade
+        ;;
+
+    freeze)
+        cmd_freeze
+        ;;
+
+    delete)
+        cmd_delete
+        ;;
+
+    rebuild)
+        cmd_rebuild
+        ;;
+
+    doctor)
+        cmd_doctor
+        ;;
+
+    list|stats)
+        [[ -d "$SEARCH_ROOT" ]] ||
+            die "Search directory does not exist: $SEARCH_ROOT"
+
+        SEARCH_ROOT=$(cd "$SEARCH_ROOT" && pwd -P)
+
+        case "$COMMAND" in
+            list)
+                cmd_list
+                ;;
+            stats)
+                cmd_stats
+                ;;
+        esac
+        ;;
+
+    *)
+        die "Unknown command: $COMMAND (see venvctl help)"
+        ;;
+esac
