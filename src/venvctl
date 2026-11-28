@@ -6,7 +6,7 @@
 
 set -euo pipefail
 
-VENVCTL_VERSION="0.1.1-rc1"
+VENVCTL_VERSION="0.1.1"
 
 # =============================================================================
 # Configuration
