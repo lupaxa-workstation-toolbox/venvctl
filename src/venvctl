@@ -491,6 +491,9 @@ cmd_rebuild() {
 
 cmd_doctor() {
     local failures=0
+    local check_output=""
+    local check_status=0
+    local line=""
 
     heading "Virtual Environment Health Check"
 
@@ -542,10 +545,22 @@ cmd_doctor() {
         failures=$((failures + 1))
     fi
 
-    if pip_command check; then
+    # pip prints its own check text, such as "No broken requirements found."
+    # Capture it and emit every line with the same status prefix.
+    check_output="$(pip_command check 2>&1)" || check_status=$?
+
+    if [[ "$check_status" -eq 0 ]]; then
+        while IFS= read -r line; do
+            [[ -n "$line" ]] || continue
+            success "$line"
+        done <<< "$check_output"
         success "No broken package dependencies."
     else
         error "Package dependency check failed."
+        while IFS= read -r line; do
+            [[ -n "$line" ]] || continue
+            error "$line"
+        done <<< "$check_output"
         failures=$((failures + 1))
     fi
 

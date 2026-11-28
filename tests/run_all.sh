@@ -126,7 +126,7 @@ test_usage_errors() {
 }
 
 test_environment_lifecycle() {
-    local project env_path other link_project
+    local project env_path other link_project doctor_plain
     say "environment lifecycle"
     project="${WORK}/proj"
     other="${WORK}/other"
@@ -173,6 +173,10 @@ test_environment_lifecycle() {
     run_tool doctor -d "$project"
     assert_ok "doctor exit" "$RUN_STATUS"
     assert_contains "doctor healthy" "Environment is healthy." "$RUN_OUT"
+    assert_contains "doctor requirements" "[ OK ] No broken requirements found." "$RUN_OUT"
+    assert_contains "doctor dependencies" "[ OK ] No broken package dependencies." "$RUN_OUT"
+    doctor_plain="$(printf '%s\n' "$RUN_OUT" | grep -E -v '^$' | grep -E -v '^Virtual Environment Health Check$' | grep -E -v '^\[[A-Z ]+\] ' || true)"
+    assert_eq "doctor status lines prefixed" "" "$doctor_plain"
 
     run_tool list --root "$WORK"
     assert_ok "list exit" "$RUN_STATUS"
